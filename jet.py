@@ -387,6 +387,7 @@ class JetCorrProducer:
                 "FatJet_p4_shifted_map",
                 f"""{self.provider.ref}->getShiftedP4_FatJet(FatJet_pt, FatJet_eta, FatJet_phi, FatJet_mass, FatJet_rawFactor, FatJet_area, Rho_fixedGridRhoFastjetAll, event, {apply_jer}, {reapply_jec}, {require_run_number}, run, {wantPhi}, {apply_forward_jet_horns_fix})""",
             )
+        df = self.correctSoftDropMass(df)
         class_name = "JetCorrectionProvider"
 
         apply_jer_list = []
@@ -422,6 +423,24 @@ class JetCorrProducer:
                 )
 
         return df, source_dict
+
+    def correctSoftDropMass(self, df):
+        # FatJet_msoftdrop keeps the subjet JEC of the NanoAOD production, while the AK8 p4 is re-corrected above.
+        # Rebuild it from the subjets with the same JEC as the jets (see getCorrectedSoftDropMass in jet.h).
+        # The NanoAOD value is kept as FatJet_msoftdrop_nano.
+        columns = set(str(c) for c in df.GetColumnNames())
+        needed = ["FatJet_msoftdrop", "FatJet_subJetIdx1", "FatJet_subJetIdx2"] + [
+            f"SubJet_{v}" for v in ["pt", "eta", "phi", "mass", "rawFactor"]
+        ]
+        if not all(c in columns for c in needed):
+            return df
+        df = df.Define("FatJet_msoftdrop_nano", "FatJet_msoftdrop")
+        df = df.Redefine(
+            "FatJet_msoftdrop",
+            f"""{self.provider.ref}->getCorrectedSoftDropMass(FatJet_msoftdrop_nano, FatJet_subJetIdx1,
+                FatJet_subJetIdx2, SubJet_pt, SubJet_eta, SubJet_phi, SubJet_mass, SubJet_rawFactor, run)""",
+        )
+        return df
 
     def getEnergyResolution(self, df):
         df = df.Define(
