@@ -1,9 +1,11 @@
 """MuonScaReCorrProvider nominal correction and uncertainties against the MUO scale-and-resolution recipe.
 
-The two uncertainties are taken around the nominal corrected muon:
+The uncertainties are taken around the nominal corrected muon:
 - MuScale: the fully corrected pT shifted by the statistical uncertainty of the scale correction;
 - MuRes: the applied smearing rescaled from k to k +- k_unc for the same random number, i.e.
-  pt_nominal +- (k_unc / k) * (pt_nominal - pt_scaled).
+  pt_nominal +- (k_unc / k) * (pt_nominal - pt_scaled);
+- ScaRe (the default, combined source): both varied in the same direction, so its shift is the sum
+  of the MuScale and MuRes shifts.
 Reference values are computed here with correctionlib. Needs the analysis environment (ROOT,
 correctionlib, FLAF_PATH).
 """
@@ -129,7 +131,12 @@ class TestMuonScaleResolution(unittest.TestCase):
         for mu in _MUONS:
             pt, eta, phi, charge, _ = mu
             ref = self._pt_scaled(True, pt, eta, phi, charge)
-            for source in (self.Source.Central, self.Source.MuScale, self.Source.MuRes):
+            for source in (
+                self.Source.Central,
+                self.Source.ScaRe,
+                self.Source.MuScale,
+                self.Source.MuRes,
+            ):
                 for scale in (self.Scale.Central, self.Scale.Up, self.Scale.Down):
                     self.assertAlmostEqual(
                         self._pt(mu, True, _EVENTS[0], source, scale),
@@ -189,6 +196,23 @@ class TestMuonScaleResolution(unittest.TestCase):
                 checked += 1
         self.assertGreater(checked, 0.8 * 4 * len(_EVENTS))
 
+    def test_combined_variation_is_the_sum_of_scale_and_resolution(self):
+        for mu in _MUONS:
+            for event in _EVENTS:
+                nominal = self._nominal(mu, False, event)
+                for scale in (self.Scale.Up, self.Scale.Down):
+                    d_scale = (
+                        self._pt(mu, False, event, self.Source.MuScale, scale) - nominal
+                    )
+                    d_resol = (
+                        self._pt(mu, False, event, self.Source.MuRes, scale) - nominal
+                    )
+                    combined = self._pt(mu, False, event, self.Source.ScaRe, scale)
+                    self.assertAlmostEqual(
+                        combined - nominal, d_scale + d_resol, delta=_REL * nominal
+                    )
+                    self.assertNotAlmostEqual(combined, nominal, delta=_REL * nominal)
+
     def test_variations_keep_the_nominal_corrections(self):
         # Regression: the variations used to be computed from the uncorrected pT and without the
         # smearing, so Up and Down were both (nearly) the unsmeared pT and moved yields the same way.
@@ -196,7 +220,11 @@ class TestMuonScaleResolution(unittest.TestCase):
         for mu in _MUONS[:4]:
             for event in _EVENTS:
                 nominal = self._nominal(mu, False, event)
-                for source in (self.Source.MuScale, self.Source.MuRes):
+                for source in (
+                    self.Source.ScaRe,
+                    self.Source.MuScale,
+                    self.Source.MuRes,
+                ):
                     up = self._pt(mu, False, event, source, self.Scale.Up) - nominal
                     down = self._pt(mu, False, event, source, self.Scale.Down) - nominal
                     if up * down > 0:

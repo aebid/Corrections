@@ -9,12 +9,15 @@ namespace correction {
 
     class MuonScaReCorrProvider {
       public:
-        // The two uncertainties of the MUO scale-and-resolution correction, as in the MUO recipe: the
-        // statistical uncertainty of the scale correction and that of the MC smearing factor k.
+        // Uncertainties of the MUO scale-and-resolution correction. MuScale and MuRes are the two
+        // independent ones of the MUO recipe: the statistical uncertainty of the scale correction and
+        // that of the MC smearing factor k. ScaRe combines them into one source, both varied in the
+        // same direction (fully correlated): its shift is the sum of the MuScale and MuRes shifts.
         enum class UncSource : int {
             Central = -1,
-            MuScale = 0,
-            MuRes = 1,
+            ScaRe = 0,
+            MuScale = 1,
+            MuRes = 2,
         };
         static const std::string& getScaleStr(UncScale scale) {
             static const std::map<UncScale, std::string> names = {
@@ -26,7 +29,7 @@ namespace correction {
         }
 
         static bool sourceApplies(UncSource source) {
-            return source == UncSource::MuScale || source == UncSource::MuRes;
+            return source == UncSource::ScaRe || source == UncSource::MuScale || source == UncSource::MuRes;
         }
 
         MuonScaReCorrProvider(const std::string& jsonFile, const std::string& jsonFileVXBS)
@@ -59,10 +62,12 @@ namespace correction {
             double pt_out = pt_nominal;
             if (!is_data && sourceApplies(source) && scale != UncScale::Central) {
                 const std::string& updn = getScaleStr(scale);
-                if (source == UncSource::MuScale)
-                    pt_out = pt_scale_var(pt_nominal, Muon_eta, Muon_phi, Muon_charge, updn, useVXBS);
-                else
-                    pt_out = pt_resol_var(pt_scaled, pt_nominal, Muon_eta, updn, useVXBS);
+                const bool vary_scale = source == UncSource::MuScale || source == UncSource::ScaRe;
+                const bool vary_resol = source == UncSource::MuRes || source == UncSource::ScaRe;
+                if (vary_scale)
+                    pt_out += pt_scale_var(pt_nominal, Muon_eta, Muon_phi, Muon_charge, updn, useVXBS) - pt_nominal;
+                if (vary_resol)
+                    pt_out += pt_resol_var(pt_scaled, pt_nominal, Muon_eta, updn, useVXBS) - pt_nominal;
             }
             return LorentzVectorM(pt_out, Muon_eta, Muon_phi, Muon_mass);
         }

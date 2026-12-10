@@ -426,6 +426,10 @@ class Corrections:
                 self.to_apply["muScaRe"].get("fsr_enabled", {}).get(self.stage, False)
             )
             id_selection = self.to_apply["muScaRe"].get("id_selection", "Muon_looseId")
+            # false (default): one combined ScaRe source; true: MuScale and MuRes
+            split_scale_resolution = self.to_apply["muScaRe"].get(
+                "split_scale_resolution", False
+            )
             self.muScaRe_ = MuonEnergyScaleProducer(
                 campaign_names[self.era],
                 self.isData,
@@ -433,6 +437,7 @@ class Corrections:
                 apply_scare=apply_scare,
                 apply_fsr_recovery=apply_FSR,
                 id_selection=id_selection,
+                split_scale_resolution=split_scale_resolution,
             )
         return self.muScaRe_
 

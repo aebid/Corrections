@@ -9,7 +9,10 @@ class MuonEnergyScaleProducer:
     # jsonPath = "/cvmfs/cms-griddata.cern.ch/cat/metadata/MUO/{}/latest/muon_scalesmearing.json.gz"
     jsonPath_VXBS = "Corrections/data/MUO/MuonScaRe/{}/muon_scalesmearing_VXBS.json.gz"  # tmp patch because currently VXBS ScaRe are copied from /afs/cern.ch/user/f/ferrico/cmsonly/JSON_VXBS/
     jsonPath = "Corrections/data/MUO/MuonScaRe/{}/muon_scalesmearing.json.gz"  # tmp patch because currently VXBS ScaRe are copied from /afs/cern.ch/user/f/ferrico/cmsonly/JSON/
-    uncSources = ["MuScale", "MuRes"]
+    # Default: one combined source, scale and resolution varied together (ScaRe). With
+    # split_scale_resolution, the two independent MUO uncertainties (MuScale, MuRes) instead.
+    uncSources_combined = ["ScaRe"]
+    uncSources_split = ["MuScale", "MuRes"]
 
     def __init__(
         self,
@@ -20,12 +23,18 @@ class MuonEnergyScaleProducer:
         apply_scare=True,
         apply_fsr_recovery=True,
         id_selection="Muon_looseId",
+        split_scale_resolution=False,
     ):
         self.campaign = campaign
         self.pt_for_ScaRe = pt_for_ScaRe
         self.apply_scare = apply_scare
         self.apply_fsr_recovery = apply_fsr_recovery
         self.id_selection = id_selection
+        self.uncSources = (
+            MuonEnergyScaleProducer.uncSources_split
+            if split_scale_resolution
+            else MuonEnergyScaleProducer.uncSources_combined
+        )
         jsonFile_path = MuonEnergyScaleProducer.jsonPath.format(
             pog_folder_names["MUO"][campaign]
         )
@@ -46,7 +55,7 @@ class MuonEnergyScaleProducer:
     def getP4Variations(self, df, source_dict):
         sources = [central]
         if not self.isData:
-            sources += MuonEnergyScaleProducer.uncSources
+            sources += self.uncSources
         for source in sources:
             updateSourceDict(source_dict, source, "Muon")
             for scale in getScales(source):
