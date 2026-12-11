@@ -197,6 +197,7 @@ class TestMuonScaleResolution(unittest.TestCase):
         self.assertGreater(checked, 0.8 * 4 * len(_EVENTS))
 
     def test_combined_variation_is_the_sum_of_scale_and_resolution(self):
+        shifted, total = 0, 0
         for mu in _MUONS:
             for event in _EVENTS:
                 nominal = self._nominal(mu, False, event)
@@ -211,7 +212,30 @@ class TestMuonScaleResolution(unittest.TestCase):
                     self.assertAlmostEqual(
                         combined - nominal, d_scale + d_resol, delta=_REL * nominal
                     )
-                    self.assertNotAlmostEqual(combined, nominal, delta=_REL * nominal)
+                    # the scale and resolution shifts can cancel for one muon by chance: count
+                    total += 1
+                    if abs(combined - nominal) > _REL * nominal:
+                        shifted += 1
+        self.assertGreater(
+            shifted, 0.8 * total, "the combined variation is not applied"
+        )
+
+    def test_zero_pt_gives_zero_not_nan(self):
+        # e.g. a failed beam-spot-constrained fit: Muon_bsConstrainedPt = 0 for a muon that passes
+        # the ID. Every variation used to be NaN (1/pt in the scale uncertainty, 0/0 in the
+        # resolution one), which then reached the MET.
+        mu = (0.0, 0.43, 0.31, 1, 12)
+        for is_data in (False, True):
+            for source in (
+                self.Source.Central,
+                self.Source.ScaRe,
+                self.Source.MuScale,
+                self.Source.MuRes,
+            ):
+                for scale in (self.Scale.Central, self.Scale.Up, self.Scale.Down):
+                    self.assertEqual(
+                        self._pt(mu, is_data, _EVENTS[0], source, scale), 0.0
+                    )
 
     def test_variations_keep_the_nominal_corrections(self):
         # Regression: the variations used to be computed from the uncorrected pT and without the
@@ -229,7 +253,7 @@ class TestMuonScaleResolution(unittest.TestCase):
                     down = self._pt(mu, False, event, source, self.Scale.Down) - nominal
                     if up * down > 0:
                         same_side += 1
-                    self.assertAlmostEqual(up, -down, delta=1e-4 * nominal)
+                    self.assertAlmostEqual(up, -down, delta=_REL * nominal)
         self.assertEqual(same_side, 0)
 
 

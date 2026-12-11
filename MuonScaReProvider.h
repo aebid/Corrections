@@ -187,7 +187,9 @@ namespace correction {
             const auto& cs = getCSet(useVXBS);
             double k = (double)get_k(eta, "nom", useVXBS);
 
-            if (k == 0)
+            // No smearing applied (k = 0, pt outside the corrected range, or pt = 0, e.g. a failed
+            // beam-spot-constrained fit): nothing to vary, and no 0/0 below.
+            if (k == 0 || pt_woresol <= 0 || pt_wresol == pt_woresol)
                 return pt_wresol;
 
             double k_unc = cs.at("k_mc")->evaluate({abs(eta), "stat"});
@@ -237,9 +239,10 @@ namespace correction {
             double stat_m = cs.at("m_mc")->evaluate({eta, phi, "stat"});
             double stat_rho = cs.at("m_mc")->evaluate({eta, phi, "rho_stat"});
 
+            // pt^2 * sqrt(stat_m^2 / pt^2 + stat_a^2 + 2 q rho stat_m stat_a / pt), written without 1/pt
+            // so that pt = 0 gives 0 instead of NaN.
             double unc =
-                pt * pt *
-                sqrt(stat_m * stat_m / (pt * pt) + stat_a * stat_a + 2 * charge * stat_rho * stat_m / pt * stat_a);
+                pt * sqrt(stat_m * stat_m + pt * pt * stat_a * stat_a + 2 * charge * stat_rho * stat_m * stat_a * pt);
 
             double pt_var = pt;
 
