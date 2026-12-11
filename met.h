@@ -4,9 +4,7 @@
 
 namespace correction {
 
-    LorentzVectorM ShiftMet(const LorentzVectorM& met_p4,
-                            const std::vector<RVecLV>& p4_delta,
-                            bool debug) {
+    LorentzVectorM ShiftMet(const LorentzVectorM& met_p4, const std::vector<RVecLV>& p4_delta, bool debug) {
         if (debug) {
             std::string lvstring_met_original = LorentzVectorToString(met_p4, analysis::LVectorRepr::PxPyPtPhi);
             std::cout << "MET original = " << lvstring_met_original << std::endl;
@@ -18,7 +16,7 @@ namespace correction {
                 met_p4_shifted -= delta_p4;
                 if (debug) {
                     std::string lvstring_delta = LorentzVectorToString(p4_delta.at(collection_idx).at(obj_idx),
-                                                                          analysis::LVectorRepr::PxPyPtPhi);
+                                                                       analysis::LVectorRepr::PxPyPtPhi);
                     std::string lvstring_met = LorentzVectorToString(met_p4, analysis::LVectorRepr::PxPyPtPhi);
                     std::string lvstring_met_shifted =
                         LorentzVectorToString(met_p4_shifted, analysis::LVectorRepr::PxPyPtPhi);
