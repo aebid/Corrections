@@ -545,8 +545,18 @@ class Corrections:
             or "JER" in self.to_apply
             or "eleES" in self.to_apply
             or "muScaRe" in self.to_apply
+            or "metUnclustered" in self.to_apply
         ):
             df, source_dict = self.met.getMET(
+                df, source_dict, self.global_params["met_type"]
+            )
+        if "metUnclustered" in self.to_apply and not self.isData:
+            if self.stage != "AnaTuple":
+                raise RuntimeError(
+                    "The MET unclustered-energy uncertainty is built from NanoAOD branches,"
+                    " so it applies at the AnaTuple stage only."
+                )
+            df, source_dict = self.met.getUnclusteredVariations(
                 df, source_dict, self.global_params["met_type"]
             )
 

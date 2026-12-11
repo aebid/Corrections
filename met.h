@@ -35,4 +35,19 @@ namespace correction {
         return LorentzVectorM(met_p4_shifted.pt(), 0., met_p4_shifted.phi(), 0.);
     }
 
+    // Unclustered-energy variation: the analysis MET (met_p4, with the object corrections) plus the
+    // change NanoAOD gives for the unclustered energy, i.e. the NanoAOD MET with the unclustered energy
+    // shifted (pt_shifted, phi_shifted) minus the NanoAOD MET (met_p4_nano).
+    LorentzVectorM ShiftMetUnclustered(const LorentzVectorM& met_p4,
+                                       const LorentzVectorM& met_p4_nano,
+                                       float pt_shifted,
+                                       float phi_shifted) {
+        if (!std::isfinite(pt_shifted) || !std::isfinite(phi_shifted))
+            throw std::runtime_error("ShiftMetUnclustered: the shifted NanoAOD MET is not finite.");
+        LorentzVectorXYZ met_p4_shifted(met_p4);
+        met_p4_shifted += LorentzVectorXYZ(LorentzVectorM(pt_shifted, 0., phi_shifted, 0.));
+        met_p4_shifted -= LorentzVectorXYZ(met_p4_nano);
+        return LorentzVectorM(met_p4_shifted.pt(), 0., met_p4_shifted.phi(), 0.);
+    }
+
 }  // namespace correction

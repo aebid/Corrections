@@ -186,5 +186,102 @@ class TestMetShiftPropagation(unittest.TestCase):
         self._check_central(df, ["Jet"])
 
 
+UNCL = METCorrProducer.unclusteredSource
+# NanoAOD MET with the unclustered energy shifted, per scale: (pt offset, phi offset) on the
+# NanoAOD MET, different per event.
+UNCL_SHIFT = {"Up": ("1.3 + 0.1 * rdfentry_", "0.02"), "Down": ("-1.1", "-0.03")}
+
+
+def _add_unclustered_branches(df):
+    for scale, (dpt, dphi) in UNCL_SHIFT.items():
+        df = df.Define(
+            f"{MET_TYPE}_ptUnclustered{scale}",
+            f"static_cast<float>({MET_TYPE}_p4_{nano}.pt() + {dpt})",
+        ).Define(
+            f"{MET_TYPE}_phiUnclustered{scale}",
+            f"static_cast<float>({MET_TYPE}_p4_{nano}.phi() + {dphi})",
+        )
+    return df
+
+
+class TestMetUnclustered(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _setup_root()
+        df, source_dict = _build_frame()
+        df, source_dict = METCorrProducer().getMET(df, source_dict, MET_TYPE)
+        cls.df, cls.source_dict = METCorrProducer().getUnclusteredVariations(
+            _add_unclustered_branches(df), source_dict, MET_TYPE
+        )
+
+    def _worst(self, df, syst, base):
+        # Reference: base MET plus (shifted NanoAOD MET - NanoAOD MET), in px and py.
+        scale = syst[len(UNCL) :]
+        shifted = f"{LV}({MET_TYPE}_ptUnclustered{scale}, 0., {MET_TYPE}_phiUnclustered{scale}, 0.)"
+        nano_p4 = f"{MET_TYPE}_p4_{nano}"
+        df = df.Define(
+            "dx",
+            f"{MET_TYPE}_p4_{syst}.Px() - ({base}.Px() + {shifted}.Px() - {nano_p4}.Px())",
+        ).Define(
+            "dy",
+            f"{MET_TYPE}_p4_{syst}.Py() - ({base}.Py() + {shifted}.Py() - {nano_p4}.Py())",
+        )
+        return max(
+            max(abs(x) for x in df.Take["double"]("dx").GetValue()),
+            max(abs(y) for y in df.Take["double"]("dy").GetValue()),
+        )
+
+    def test_variation_is_central_met_plus_nano_unclustered_shift(self):
+        for scale in getScales(UNCL):
+            syst = getSystName(UNCL, scale)
+            worst = self._worst(self.df, syst, f"{MET_TYPE}_p4_{central}")
+            self.assertLess(worst, 1e-3, f"{syst}: off by {worst}")
+
+    def test_variation_shifts_the_met(self):
+        for scale in getScales(UNCL):
+            syst = getSystName(UNCL, scale)
+            df = self.df.Define(
+                "d", f"{MET_TYPE}_p4_{syst}.pt() - {MET_TYPE}_p4_{central}.pt()"
+            )
+            self.assertGreater(
+                max(abs(x) for x in df.Take["double"]("d").GetValue()), 0.5
+            )
+
+    def test_source_shifts_only_the_met(self):
+        self.assertEqual(self.source_dict[UNCL], ["MET"])
+        self.assertEqual(getScales(UNCL), ["Up", "Down"])
+
+    def test_without_object_corrections_the_base_is_the_nano_met(self):
+        df = ROOT.RDataFrame(N_EVENTS).Define(
+            f"{MET_TYPE}_p4_{nano}", f"{LV}(50 + 2.0 * rdfentry_, 0., 0.3, 0.)"
+        )
+        df, _ = METCorrProducer().getUnclusteredVariations(
+            _add_unclustered_branches(df), {central: []}, MET_TYPE
+        )
+        for scale in getScales(UNCL):
+            syst = getSystName(UNCL, scale)
+            self.assertLess(self._worst(df, syst, f"{MET_TYPE}_p4_{nano}"), 1e-3)
+
+    def test_missing_branches_raise(self):
+        df = ROOT.RDataFrame(1).Define(
+            f"{MET_TYPE}_p4_{nano}", f"{LV}(40., 0., 1., 0.)"
+        )
+        with self.assertRaisesRegex(RuntimeError, "ptUnclusteredUp"):
+            METCorrProducer().getUnclusteredVariations(df, {central: []}, MET_TYPE)
+
+    def test_non_finite_shifted_met_raises(self):
+        df = ROOT.RDataFrame(1).Define(
+            f"{MET_TYPE}_p4_{nano}", f"{LV}(40., 0., 1., 0.)"
+        )
+        for scale in ["Up", "Down"]:
+            df = df.Define(f"{MET_TYPE}_ptUnclustered{scale}", 'std::nanf("")').Define(
+                f"{MET_TYPE}_phiUnclustered{scale}", "1.f"
+            )
+        df, _ = METCorrProducer().getUnclusteredVariations(df, {central: []}, MET_TYPE)
+        syst = getSystName(UNCL, "Up")
+        with self.assertRaises(Exception):
+            df.Define("x", f"{MET_TYPE}_p4_{syst}.pt()").Sum("x").GetValue()
+
+
 if __name__ == "__main__":
     unittest.main()
