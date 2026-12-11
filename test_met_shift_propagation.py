@@ -37,6 +37,8 @@ SOURCES = {
     "EleES": ["Electron"],
     "TauES_DM0": ["Tau"],
     "ScaRe": ["Muon"],
+    "MuScale": ["Muon"],
+    "MuRes": ["Muon"],
     "JES_Total": ["Jet", "FatJet"],
     "FatJetOnly": ["FatJet"],
 }
