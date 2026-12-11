@@ -188,5 +188,214 @@ class TestMetShiftPropagation(unittest.TestCase):
         self._check_central(df, ["Jet"])
 
 
+UNCL = METCorrProducer.unclusteredSource
+# The NanoAOD MET with the unclustered energy shifted, built from px/py offsets on the NanoAOD MET:
+# a true antisymmetric shift +-(DX, DY) plus a same-side offset (OX, OY) on both Up and Down, as
+# the PuppiMET slimmer adds a Type-1 difference to both. Different per event.
+DX, DY = "(0.9 + 0.05 * rdfentry_)", "(-0.4)"
+OX, OY = "(rdfentry_ % 3 == 0 ? 7.5 : 0.)", "(rdfentry_ % 3 == 0 ? -4.0 : 0.)"
+
+
+def _add_unclustered_branches(df, offset=True):
+    ox, oy = (OX, OY) if offset else ("0.", "0.")
+    nano_p4 = f"{MET_TYPE}_p4_{nano}"
+    for scale, sign in [("Up", "+"), ("Down", "-")]:
+        px = f"({nano_p4}.px() {sign} {DX} + {ox})"
+        py = f"({nano_p4}.py() {sign} {DY} + {oy})"
+        df = df.Define(
+            f"{MET_TYPE}_ptUnclustered{scale}",
+            f"static_cast<float>(std::hypot({px}, {py}))",
+        ).Define(
+            f"{MET_TYPE}_phiUnclustered{scale}",
+            f"static_cast<float>(std::atan2({py}, {px}))",
+        )
+    return df
+
+
+def _max_abs(df, expr):
+    return max(abs(x) for x in df.Define("v_", expr).Take["double"]("v_").GetValue())
+
+
+class TestMetUnclustered(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _setup_root()
+        df, source_dict = _build_frame()
+        df, cls.source_dict_in = METCorrProducer().getMET(df, source_dict, MET_TYPE)
+        cls.source_dict_before = {k: list(v) for k, v in cls.source_dict_in.items()}
+        cls.df, cls.source_dict = METCorrProducer().getUnclusteredVariations(
+            _add_unclustered_branches(df), cls.source_dict_in, MET_TYPE
+        )
+
+    def _check_shift(self, df, base):
+        # Reference: base MET +- (DX, DY), whatever the same-side offset. Inputs are floats.
+        for scale, sign in [("Up", "+"), ("Down", "-")]:
+            syst = getSystName(UNCL, scale)
+            for c, d in [("px", DX), ("py", DY)]:
+                worst = _max_abs(
+                    df, f"{MET_TYPE}_p4_{syst}.{c}() - ({base}.{c}() {sign} {d})"
+                )
+                self.assertLess(worst, 1e-3, f"{syst} {c}: off by {worst}")
+
+    def test_variation_is_central_plus_the_half_difference(self):
+        self._check_shift(self.df, f"{MET_TYPE}_p4_{central}")
+
+    def test_same_side_offset_cancels(self):
+        up, down = (f"{MET_TYPE}_p4_{getSystName(UNCL, s)}" for s in ["Up", "Down"])
+        cen = f"{MET_TYPE}_p4_{central}"
+        for c in ["px", "py"]:
+            worst = _max_abs(self.df, f"{up}.{c}() + {down}.{c}() - 2 * {cen}.{c}()")
+            self.assertLess(worst, 1e-3, c)
+
+    def test_variation_shifts_the_met(self):
+        for scale in getScales(UNCL):
+            syst = getSystName(UNCL, scale)
+            expr = f"{MET_TYPE}_p4_{syst}.pt() - {MET_TYPE}_p4_{central}.pt()"
+            self.assertGreater(_max_abs(self.df, expr), 0.5)
+
+    def test_source_shifts_only_the_met_and_input_is_not_modified(self):
+        self.assertEqual(self.source_dict[UNCL], ["MET"])
+        self.assertEqual(getScales(UNCL), ["Up", "Down"])
+        self.assertEqual(self.source_dict_in, self.source_dict_before)
+        self.assertNotIn(UNCL, self.source_dict_in)
+
+    def test_without_object_corrections_the_base_is_the_nano_met(self):
+        df = ROOT.RDataFrame(N_EVENTS).Define(
+            f"{MET_TYPE}_p4_{nano}", f"{LV}(50 + 2.0 * rdfentry_, 0., 0.3, 0.)"
+        )
+        df, _ = METCorrProducer().getUnclusteredVariations(
+            _add_unclustered_branches(df), {central: []}, MET_TYPE
+        )
+        self._check_shift(df, f"{MET_TYPE}_p4_{nano}")
+
+    def test_missing_branches_raise_and_are_all_listed(self):
+        df = ROOT.RDataFrame(1).Define(
+            f"{MET_TYPE}_p4_{nano}", f"{LV}(40., 0., 1., 0.)"
+        )
+        df = df.Define(f"{MET_TYPE}_ptUnclusteredUp", "41.f")
+        source_dict = {central: []}
+        with self.assertRaises(RuntimeError) as ctx:
+            METCorrProducer().getUnclusteredVariations(df, source_dict, MET_TYPE)
+        for name in ["phiUnclusteredUp", "ptUnclusteredDown", "phiUnclusteredDown"]:
+            self.assertIn(f"{MET_TYPE}_{name}", str(ctx.exception))
+        self.assertNotIn("disabled_corrections", str(ctx.exception))
+        self.assertEqual(source_dict, {central: []})
+
+    def test_bad_inputs_keep_the_central_met(self):
+        # Non-finite inputs (a NanoAOD anomaly in 2022/2022EE MC) or a negative pt: no shift.
+        bad = {
+            "nan_pt_up": ('std::nanf("")', "1.f", "40.f", "1.f"),
+            "nan_phi_down": ("41.f", "1.f", "40.f", 'std::nanf("")'),
+            "inf_pt_down": (
+                "41.f",
+                "1.f",
+                "std::numeric_limits<float>::infinity()",
+                "1.f",
+            ),
+            "negative_pt": ("-1.f", "1.f", "40.f", "1.f"),
+        }
+        for case, (pt_u, phi_u, pt_d, phi_d) in bad.items():
+            df = ROOT.RDataFrame(1).Define(
+                f"{MET_TYPE}_p4_{nano}", f"{LV}(40., 0., 1., 0.)"
+            )
+            df = (
+                df.Define(f"{MET_TYPE}_ptUnclusteredUp", pt_u)
+                .Define(f"{MET_TYPE}_phiUnclusteredUp", phi_u)
+                .Define(f"{MET_TYPE}_ptUnclusteredDown", pt_d)
+                .Define(f"{MET_TYPE}_phiUnclusteredDown", phi_d)
+            )
+            df, _ = METCorrProducer().getUnclusteredVariations(
+                df, {central: []}, MET_TYPE
+            )
+            for scale in ["Up", "Down"]:
+                syst = getSystName(UNCL, scale)
+                for c in ["pt", "phi"]:
+                    expr = f"{MET_TYPE}_p4_{syst}.{c}() - {MET_TYPE}_p4_{nano}.{c}()"
+                    self.assertEqual(_max_abs(df, expr), 0.0, f"{case} {syst} {c}")
+
+
+GLOBAL_PARAMS_UNCL = {
+    "era": "Run3_2022",
+    "met_type": MET_TYPE,
+    "nanoAODVersions": {"data": "22Sep23", "mc": "v12"},
+    "corrections": {"metUnclustered": {"stage": "AnaTuple"}},
+}
+
+
+def _make_corrections(isData, stage="AnaTuple", global_params=GLOBAL_PARAMS_UNCL):
+    import copy
+    import types
+
+    from Corrections.Corrections import Corrections
+
+    setup = types.SimpleNamespace(
+        global_params=copy.deepcopy(global_params), law_run_version="test"
+    )
+    return Corrections(
+        setup=setup,
+        stage=stage,
+        dataset_name="ZZZ",
+        dataset_cfg={},
+        process_name="VVV",
+        process_cfg={},
+        processors={},
+        isData=isData,
+        trigger_class=None,
+    )
+
+
+class TestMetUnclusteredWiring(unittest.TestCase):
+    """Corrections.applyScaleUncertainties with metUnclustered configured."""
+
+    @classmethod
+    def setUpClass(cls):
+        _setup_root()
+
+    def _frame(self):
+        df = ROOT.RDataFrame(N_EVENTS).Define(
+            f"{MET_TYPE}_p4_{nano}", f"{LV}(50 + 2.0 * rdfentry_, 0., 0.3, 0.)"
+        )
+        return _add_unclustered_branches(df)
+
+    def test_mc_gets_the_two_trees(self):
+        df, syst_dict = _make_corrections(False).applyScaleUncertainties(
+            self._frame(), [MET_TYPE]
+        )
+        self.assertEqual(
+            syst_dict,
+            {
+                central: (central, central),
+                f"{UNCL}Up": (UNCL, "Up"),
+                f"{UNCL}Down": (UNCL, "Down"),
+            },
+        )
+        self._check(df)
+
+    def _check(self, df):
+        for scale, sign in [("Up", "+"), ("Down", "-")]:
+            syst = getSystName(UNCL, scale)
+            worst = _max_abs(
+                df,
+                f"{MET_TYPE}_p4_{syst}.px() - ({MET_TYPE}_p4_{central}.px() {sign} {DX})",
+            )
+            self.assertLess(worst, 1e-3)
+
+    def test_data_gets_central_only_without_reading_the_branches(self):
+        df = ROOT.RDataFrame(1).Define(
+            f"{MET_TYPE}_p4_{nano}", f"{LV}(40., 0., 1., 0.)"
+        )
+        df, syst_dict = _make_corrections(True).applyScaleUncertainties(df, [MET_TYPE])
+        self.assertEqual(syst_dict, {central: (central, central)})
+
+    def test_other_stage_is_refused(self):
+        params = dict(GLOBAL_PARAMS_UNCL)
+        params["corrections"] = {
+            "metUnclustered": {"stages": ["AnaTuple", "HistTuple"]}
+        }
+        with self.assertRaisesRegex(RuntimeError, "metUnclustered"):
+            _make_corrections(False, stage="HistTuple", global_params=params)
+        _make_corrections(False, stage="AnaTuple", global_params=params)
+
+
 if __name__ == "__main__":
     unittest.main()

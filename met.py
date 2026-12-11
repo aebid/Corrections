@@ -37,3 +37,50 @@ class METCorrProducer:
                     )
 
         return df, source_dict_upd
+
+    # Unclustered-energy uncertainty of the MET (MC only): its own source, whose only shifted
+    # object is the MET. The jets and leptons of its trees stay at Central.
+    unclusteredSource = "UnclusteredEnergy"
+
+    def getUnclusteredVariations(self, df, source_dict, MET_type):
+        """Define {MET_type}_p4_UnclusteredEnergy{Up,Down}.
+
+        The variation is the analysis MET of the Central tree shifted by +-(Up - Down) / 2 of the
+        NanoAOD MET with the unclustered energy shifted, {MET_type}_{pt,phi}Unclustered{Up,Down}
+        (ShiftMetUnclustered in met.h: the half difference cancels the same-side Type-1 offset of
+        the PuppiMET variations; events with non-finite inputs keep the Central MET). Without
+        object corrections the analysis MET is the NanoAOD MET.
+        """
+        columns = {str(c) for c in df.GetColumnNames()}
+        inputs = {
+            scale: (
+                f"{MET_type}_ptUnclustered{scale}",
+                f"{MET_type}_phiUnclustered{scale}",
+            )
+            for scale in [up, down]
+        }
+        missing = [c for pair in inputs.values() for c in pair if c not in columns]
+        if missing:
+            raise RuntimeError(
+                f"The MET unclustered-energy uncertainty (metUnclustered) needs the {MET_type}"
+                f" branches {missing}, which are not in the input."
+            )
+        base = f"{MET_type}_p4_{central}"
+        if base not in columns:
+            base = f"{MET_type}_p4_{nano}"
+        source = METCorrProducer.unclusteredSource
+        source_dict_upd = copy.deepcopy(source_dict)
+        updateSourceDict(source_dict_upd, source, "MET")
+        args = ", ".join([*inputs[up], *inputs[down]])
+        for scale in getScales(source):
+            syst_name = getSystName(source, scale)
+            sign = 1 if scale == up else -1
+            df = df.Define(
+                f"{MET_type}_p4_{syst_name}",
+                f"::correction::ShiftMetUnclustered({base}, {args}, {sign})",
+            )
+            df = df.Define(
+                f"{MET_type}_p4_{syst_name}_delta",
+                f"{MET_type}_p4_{syst_name} - {MET_type}_p4_{nano}",
+            )
+        return df, source_dict_upd
