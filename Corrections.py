@@ -127,6 +127,14 @@ class Corrections:
                     continue
                 self.to_apply[corr_name] = corr_params
 
+        # The MET unclustered-energy variations are built from NanoAOD branches, as new shifted
+        # trees: AnaTuple only. Checked here, as applyScaleUncertainties is called only there.
+        if "metUnclustered" in self.to_apply and stage != "AnaTuple":
+            raise RuntimeError(
+                f"correction metUnclustered: stage {stage} is not allowed, it applies at the"
+                " AnaTuple stage only."
+            )
+
         if len(self.to_apply) > 0:
             print(
                 f"Corrections to apply: {', '.join(self.to_apply.keys())}",
@@ -519,6 +527,8 @@ class Corrections:
 
     def applyScaleUncertainties(self, df, ana_reco_objects):
         source_dict = {central: []}
+        # MC only; the stage is checked in __init__.
+        apply_met_unclustered = "metUnclustered" in self.to_apply and not self.isData
         if "tauES" in self.to_apply and not self.isData:
             df, source_dict = self.tau.getES(df, source_dict)
         if "eleES" in self.to_apply:
@@ -545,17 +555,12 @@ class Corrections:
             or "JER" in self.to_apply
             or "eleES" in self.to_apply
             or "muScaRe" in self.to_apply
-            or "metUnclustered" in self.to_apply
+            or apply_met_unclustered
         ):
             df, source_dict = self.met.getMET(
                 df, source_dict, self.global_params["met_type"]
             )
-        if "metUnclustered" in self.to_apply and not self.isData:
-            if self.stage != "AnaTuple":
-                raise RuntimeError(
-                    "The MET unclustered-energy uncertainty is built from NanoAOD branches,"
-                    " so it applies at the AnaTuple stage only."
-                )
+        if apply_met_unclustered:
             df, source_dict = self.met.getUnclusteredVariations(
                 df, source_dict, self.global_params["met_type"]
             )
