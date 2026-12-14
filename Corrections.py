@@ -133,6 +133,15 @@ class Corrections:
                 file=sys.stderr,
             )
 
+        # The AK8 jet mass variations (fatjet_mass) are built from NanoAOD gen branches, as new
+        # shifted trees: AnaTuple only. Checked here, as applyScaleUncertainties is called only
+        # there.
+        if "fatjet_mass" in self.to_apply and stage != "AnaTuple":
+            raise RuntimeError(
+                f"correction fatjet_mass: stage {stage} is not allowed, it applies at the"
+                " AnaTuple stage only."
+            )
+
         # What each shape weight does at this stage. It is computed at AnaTuple, where the
         # anaCache denominators are summed, and read back at the later stages, where the base
         # weights are built from the persisted branches. A shape weight the dataset disables

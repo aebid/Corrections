@@ -197,16 +197,212 @@ class TestFatJetMass(unittest.TestCase):
         self.assertEqual(a["jmr_up"][0], b["jmr_up"][0])
         self.assertNotEqual(a["jmr_up"][0], c["jmr_up"][0])
 
-    def test_inconsistent_resolution_table_is_refused(self):
-        bad = {
-            "resolution": {
-                "pt_edges": [200, 300],
-                "resonant": [0.1],
-                "genjet": [0.1, 0.1],
-            }
+    def test_off_shell_resonance_falls_back_to_the_gen_jet(self):
+        # W* -> q q' of 5 GeV inside the jet: below min_ref_mass, so the gen jet is used
+        w_star = [
+            (24, -1, 0.0, 0.0, 5.0),
+            (1, 0, 0.1, 0.0, 0.0),
+            (-2, 0, -0.1, 0.0, 0.0),
+        ]
+        sub = [(250.0, 0.05, 0.0, 15.0), (150.0, -0.2, 0.1, 10.0)]
+        r = self._masses(
+            (450.0, 0.0, 0.0, 70.0, 1.0),
+            gen_parts=w_star,
+            gen_jet=(0.0, 0.0),
+            sub_jets=sub,
+        )
+        m_sd = (
+            ROOT.Math.PtEtaPhiMVector(*sub[0]) + ROOT.Math.PtEtaPhiMVector(*sub[1])
+        ).M()
+        self._assert_scaled(r, m_sd)
+
+    def test_subjets_of_a_neighbouring_gen_jet_are_not_summed(self):
+        # gen jet 0 at phi 0 (the match), gen jet 1 at phi 1.0; the third subjet, at phi 0.7,
+        # is within 0.8 of gen jet 0 but closer to gen jet 1, so it is not part of the reference
+        own = [(250.0, 0.05, 0.0, 15.0), (150.0, -0.2, 0.1, 10.0)]
+        neighbour = (200.0, 0.0, 0.7, 20.0)
+        refs = self._reference(
+            (450.0, 0.0, 0.0, 70.0),
+            gen_jets=[(0.0, 0.0), (0.0, 1.0)],
+            sub_jets=own + [neighbour],
+        )
+        m_own = (
+            ROOT.Math.PtEtaPhiMVector(*own[0]) + ROOT.Math.PtEtaPhiMVector(*own[1])
+        ).M()
+        self.assertAlmostEqual(refs[0], m_own, places=3)
+
+    def test_at_most_two_subjets_are_summed(self):
+        # three subjets closest to the one gen jet: the two closest form the reference
+        subs = [
+            (250.0, 0.05, 0.0, 15.0),
+            (150.0, -0.2, 0.1, 10.0),
+            (30.0, 0.6, 0.3, 5.0),
+        ]
+        refs = self._reference(
+            (450.0, 0.0, 0.0, 70.0), gen_jets=[(0.0, 0.0)], sub_jets=subs
+        )
+        m_two = (
+            ROOT.Math.PtEtaPhiMVector(*subs[0]) + ROOT.Math.PtEtaPhiMVector(*subs[1])
+        ).M()
+        self.assertAlmostEqual(refs[0], m_two, places=3)
+
+    def _reference(self, jet, gen_jets, sub_jets):
+        """Gen soft-drop reference mass of one fat jet matched to gen jet 0."""
+        pt, eta, phi, mass = jet
+        expr = (
+            f"auto r = {NS}::referenceMasses("
+            f"RVecLV{{LorentzVectorM({pt}, {eta}, {phi}, {mass})}}, {_rvi([0], 'short')},"
+            f" {_rvi([])}, {_rvi([], 'short')}, {_rvf([])}, {_rvf([])}, {_rvf([])},"
+            f" {_rvf([g[0] for g in gen_jets])}, {_rvf([g[1] for g in gen_jets])},"
+            f" {_rvf([x[0] for x in sub_jets])}, {_rvf([x[1] for x in sub_jets])},"
+            f" {_rvf([x[2] for x in sub_jets])}, {_rvf([x[3] for x in sub_jets])}, 10.);"
+            " ROOT::VecOps::RVec<double> o; for (auto& x : r) o.push_back(x.mass); return o;"
+        )
+        df = ROOT.RDataFrame(1).Define("refs", f"using namespace ::correction; {expr}")
+        return list(df.Take["ROOT::VecOps::RVec<double>"]("refs").GetValue()[0])
+
+    def test_invalid_configuration_is_refused(self):
+        res = CONFIG["resolution"]
+        bad = [
+            {
+                "resolution": {
+                    "pt_edges": [200, 300],
+                    "resonant": [0.1],
+                    "genjet": [0.1, 0.1],
+                }
+            },
+            {"resolution": {"pt_edges": [], "resonant": [], "genjet": []}},
+            {"resolution": {**res, "pt_edges": [600, 200, 300, 400]}},
+            {"resolution": {**res, "resonant": [0.15, float("nan"), 0.1, 0.075]}},
+            {"resolution": {**res, "genjet": [0.14, 0.13, 0.11, 0.0]}},
+            {"resolution": {**res, "min_ref_mass": float("inf")}},
+            {"jms": 1.5},
+            {"jms": float("nan")},
+            {"jmr": float("inf")},
+            {"jms_source": "JMX", "jmr_source": "JMX"},
+        ]
+        for cfg in bad:
+            with self.subTest(cfg=cfg):
+                with self.assertRaises(RuntimeError):
+                    FatJetMassProducer(cfg)
+
+
+MET_TYPE = "PuppiMET"
+GLOBAL_PARAMS = {
+    "era": "Run3_2022",
+    "met_type": MET_TYPE,
+    "nanoAODVersions": {"data": "22Sep23", "mc": "v12"},
+    "corrections": {"fatjet_mass": {"stage": "AnaTuple", **CONFIG}},
+}
+
+
+def _make_corrections(isData, stage="AnaTuple", global_params=GLOBAL_PARAMS):
+    import copy
+    import types
+
+    from Corrections.Corrections import Corrections
+
+    setup = types.SimpleNamespace(
+        global_params=copy.deepcopy(global_params), law_run_version="test"
+    )
+    return Corrections(
+        setup=setup,
+        stage=stage,
+        dataset_name="TTto2L2Nu",
+        dataset_cfg={},
+        process_name="TT",
+        process_cfg={},
+        processors={},
+        isData=isData,
+        trigger_class=None,
+    )
+
+
+class TestFatJetMassWiring(unittest.TestCase):
+    """Corrections.applyScaleUncertainties with fatjet_mass configured."""
+
+    @classmethod
+    def setUpClass(cls):
+        _setup_root()
+        ROOT.RDataFrame(1)
+
+    def _frame(self, n=10):
+        # one fat jet with a gen H -> b b inside, mass varied with the event number
+        cols = {
+            "run": "1u",
+            "luminosityBlock": "1u",
+            "event": "ULong64_t(rdfentry_ + 1)",
+            "FatJet_p4_nano": "RVecLV{LorentzVectorM(450., 0., 0., 105. + 2. * rdfentry_)}",
+            "FatJet_particleNet_massCorr": "RVecF{1.1f}",
+            "FatJet_genJetAK8Idx": "ROOT::VecOps::RVec<short>{-1}",
+            "GenPart_pdgId": "ROOT::VecOps::RVec<int>{25, 5, -5}",
+            "GenPart_genPartIdxMother": "ROOT::VecOps::RVec<short>{-1, 0, 0}",
+            "GenPart_eta": "RVecF{0.f, 0.2f, -0.2f}",
+            "GenPart_phi": "RVecF{0.f, 0.1f, -0.1f}",
+            "GenPart_mass": "RVecF{125.f, 4.8f, 4.8f}",
+            "GenJetAK8_eta": "RVecF{}",
+            "GenJetAK8_phi": "RVecF{}",
+            "SubGenJetAK8_pt": "RVecF{}",
+            "SubGenJetAK8_eta": "RVecF{}",
+            "SubGenJetAK8_phi": "RVecF{}",
+            "SubGenJetAK8_mass": "RVecF{}",
+            f"{MET_TYPE}_p4_nano": "LorentzVectorM(50., 0., 0.3, 0.)",
         }
-        with self.assertRaises(RuntimeError):
-            FatJetMassProducer(bad)
+        df = ROOT.RDataFrame(n)
+        for name, expr in cols.items():
+            df = df.Define(name, f"using namespace ::correction; return {expr};")
+        return df
+
+    @staticmethod
+    def _col(df, expr):
+        return list(df.Define("_x", expr).Take["double"]("_x").GetValue())
+
+    def test_mc_gets_the_four_trees(self):
+        corr = _make_corrections(False)
+        df, syst_dict = corr.applyScaleUncertainties(
+            self._frame(), ["FatJet", MET_TYPE]
+        )
+        self.assertEqual(
+            syst_dict,
+            {
+                "Central": ("Central", "Central"),
+                "JMSUp": ("JMS", "Up"),
+                "JMSDown": ("JMS", "Down"),
+                "JMRUp": ("JMR", "Up"),
+                "JMRDown": ("JMR", "Down"),
+            },
+        )
+        m = self._col(df, "FatJet_p4_nano.at(0).mass()")
+        for syst, f in [("JMSUp", 1.02), ("JMSDown", 0.98)]:
+            for a, b in zip(self._col(df, f"FatJet_p4_{syst}.at(0).mass()"), m):
+                self.assertAlmostEqual(a, f * b, places=6)
+        up = self._col(df, "FatJet_p4_JMRUp.at(0).mass()")
+        down = self._col(df, "FatJet_p4_JMRDown.at(0).mass()")
+        for u, d, c in zip(up, down, m):
+            self.assertAlmostEqual(u + d, 2 * c, places=6)
+            self.assertNotAlmostEqual(u, d, places=6)
+        for syst in syst_dict:
+            pt = self._col(df, f"FatJet_p4_{syst}.at(0).pt()")
+            self.assertTrue(all(abs(x - 450.0) < 1e-9 for x in pt))
+            met = self._col(df, f"{MET_TYPE}_p4_{syst}.pt()")
+            self.assertTrue(all(abs(x - 50.0) < 1e-9 for x in met))
+
+    def test_data_gets_central_only(self):
+        df = ROOT.RDataFrame(1).Define(
+            "FatJet_p4_nano",
+            "using namespace ::correction; return RVecLV{LorentzVectorM(450., 0., 0., 100.)};",
+        )
+        df, syst_dict = _make_corrections(True).applyScaleUncertainties(df, ["FatJet"])
+        self.assertEqual(syst_dict, {"Central": ("Central", "Central")})
+
+    def test_other_stage_is_refused(self):
+        params = dict(GLOBAL_PARAMS)
+        params["corrections"] = {
+            "fatjet_mass": {"stages": ["AnaTuple", "HistTuple"], **CONFIG}
+        }
+        with self.assertRaisesRegex(RuntimeError, "fatjet_mass"):
+            _make_corrections(False, stage="HistTuple", global_params=params)
+        _make_corrections(False, stage="AnaTuple", global_params=params)
 
 
 if __name__ == "__main__":

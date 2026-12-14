@@ -2,8 +2,10 @@
 
 // AK8 jet mass scale (JMS) and resolution (JMR) variations for DNN-regressed masses.
 //
-// JMAR recommendation for DNN-regressed masses (ParticleNet / GlobalParT mass regressions):
-// no central JMS or JMR correction, conservative uncertainties of 2% (JMS) and 3% (JMR).
+// JMAR recommendation for DNN-regressed masses: no central JMS or JMR correction, conservative
+// uncertainties of 2% (JMS) and 3% (JMR). Implemented for the Run 3 ParticleNet regression,
+// FatJet_particleNet_massCorr, a factor on the JEC-corrected mass. The GlobalParT-3 regressions
+// of NanoAOD v15 are factors on the raw mass instead and are not supported here.
 // https://cms-jme-jmar.docs.cern.ch/recommendations/jet-mass/
 // Supporting Run 2 study: L. Giannini, JMAR meeting 22 April 2024 ("PNet W MD tagger and PNet
 // mass calibration for VBS VVH in Run 2 UL"). There the 3% JMR is an additional Gaussian
@@ -13,22 +15,30 @@
 // m = FatJet_mass x FatJet_particleNet_massCorr with the regression target as the true mass:
 //   - jets with a reference mass m_ref within 3 sigma (sigma = relative core resolution of the
 //     regressed mass, measured in MC) are scaled: m' = m_ref + sf (m - m_ref);
-//   - other jets are smeared: m' = m (1 + sigma sqrt(max(sf^2 - 1, 0)) N(0, 1)), up only.
+//   - other jets are smeared: m' = m (1 + sigma sqrt(sf^2 - 1) N(0, 1)) = m (1 + jmr N(0, 1)),
+//     up only.
 // The 3% widening in quadrature gives sf_up = sqrt(1 + (jmr / sigma)^2); sf_down = 2 - sf_up,
-// so for matched jets m(up) + m(down) = 2 m. For unmatched jets sigma sqrt(sf_up^2 - 1) = jmr.
+// so for matched jets m(up) + m(down) = 2 m.
 //
 // Reference mass (the regression target):
 //   - the generated top mass, if a hadronic top has b, q and q' within dR < 0.8 of the jet;
 //   - else the generated H/W/Z mass, if a hadronic H/W/Z has both quarks within dR < 0.8;
+//     a resonance counts only with a finite generated mass above min_ref_mass (an off-shell
+//     W* -> q q' of a few GeV is skipped, so a later resonance or the gen jet can match);
 //   - else the generated soft-drop mass of the matched GenJetAK8 (FatJet_genJetAK8Idx), the
-//     4-vector sum of the SubGenJetAK8 within dR < 0.8 of it (if above min_ref_mass);
+//     4-vector sum of its soft-drop subjets (if above min_ref_mass). SubGenJetAK8 is the flat
+//     list of the subjets of all GenJetAK8 (two at most each) with no link to their gen jet:
+//     a subjet is taken if it lies within dR < 0.8 of this gen jet and this gen jet is its
+//     closest one, and of those the two closest are kept;
 //   - else none (unmatched).
 //
 // Only the mass of the four-vector changes: pt, eta and phi are kept. A relative shift of
 // FatJet_mass is the same relative shift of the regressed mass.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "corrections.h"
@@ -95,7 +105,7 @@ namespace correction {
             std::vector<std::vector<size_t>> quarks(n);
             for (size_t i = 0; i < n; ++i) {
                 const int m = mother[i];
-                if (m < 0 || static_cast<size_t>(m) >= n || absPdg(i) > 5)
+                if (m < 0 || static_cast<size_t>(m) >= n || absPdg(i) < 1 || absPdg(i) > 5)
                     continue;
                 const int am = absPdg(m);
                 if (am == 6 || am == 23 || am == 24 || am == 25)
@@ -107,7 +117,8 @@ namespace correction {
                 if (absPdg(w) != 24 || quarks[w].size() != 2)
                     continue;
                 int a = mother[w];
-                while (a >= 0 && static_cast<size_t>(a) < n && absPdg(a) == 24)
+                // bounded walk: a malformed (cyclic) mother chain cannot loop forever
+                for (size_t steps = 0; a >= 0 && static_cast<size_t>(a) < n && absPdg(a) == 24 && steps < n; ++steps)
                     a = mother[a];
                 if (a >= 0 && static_cast<size_t>(a) < n && absPdg(a) == 6) {
                     for (size_t q : quarks[w])
@@ -157,9 +168,10 @@ namespace correction {
                             return false;
                     return true;
                 };
+                auto usable = [&](size_t r) { return std::isfinite(gp_mass[r]) && gp_mass[r] > min_ref_mass; };
                 bool found = false;
                 for (const auto& [t, products] : res.tops) {
-                    if (contained(products)) {
+                    if (usable(t) && contained(products)) {
                         refs[j] = {gp_mass[t], RefType::Resonant};
                         found = true;
                         break;
@@ -168,7 +180,7 @@ namespace correction {
                 if (found)
                     continue;
                 for (const auto& [b, products] : res.bosons) {
-                    if (contained(products)) {
+                    if (usable(b) && contained(products)) {
                         refs[j] = {gp_mass[b], RefType::Resonant};
                         found = true;
                         break;
@@ -179,15 +191,27 @@ namespace correction {
                 const int g = genJetIdx[j];
                 if (g < 0 || static_cast<size_t>(g) >= gj_eta.size())
                     continue;
-                LorentzVectorM sd;
-                bool any = false;
+                // the soft-drop subjets of gen jet g: within dR < 0.8 of it, closer to it than to
+                // any other gen jet, the two closest
+                std::vector<std::pair<double, size_t>> subjets;
                 for (size_t s = 0; s < sg_pt.size(); ++s) {
-                    if (deltaR2(sg_eta[s], sg_phi[s], gj_eta[g], gj_phi[g]) < dR2) {
-                        sd += LorentzVectorM(sg_pt[s], sg_eta[s], sg_phi[s], sg_mass[s]);
-                        any = true;
-                    }
+                    const double d2 = deltaR2(sg_eta[s], sg_phi[s], gj_eta[g], gj_phi[g]);
+                    if (d2 >= dR2)
+                        continue;
+                    bool closest = true;
+                    for (size_t k = 0; k < gj_eta.size() && closest; ++k)
+                        if (k != static_cast<size_t>(g) && deltaR2(sg_eta[s], sg_phi[s], gj_eta[k], gj_phi[k]) < d2)
+                            closest = false;
+                    if (closest)
+                        subjets.emplace_back(d2, s);
                 }
-                if (any && sd.mass() > min_ref_mass)
+                std::sort(subjets.begin(), subjets.end());
+                if (subjets.size() > 2)
+                    subjets.resize(2);
+                LorentzVectorM sd;
+                for (const auto& [d2, s] : subjets)
+                    sd += LorentzVectorM(sg_pt[s], sg_eta[s], sg_phi[s], sg_mass[s]);
+                if (!subjets.empty() && std::isfinite(sd.mass()) && sd.mass() > min_ref_mass)
                     refs[j] = {sd.mass(), RefType::GenJet};
             }
             return refs;
@@ -251,19 +275,19 @@ namespace correction {
                 const double m = p4[i].mass() * (i < massCorr.size() ? massCorr[i] : 0.f);
                 if (m > 0.) {
                     const Reference& ref = refs[i];
-                    const double sigma = resolution(p4[i].pt(),
-                                                    ref.type == RefType::None ? RefType::GenJet : ref.type,
-                                                    pt_edges,
-                                                    sigma_resonant,
-                                                    sigma_genjet);
-                    const double sf_up = std::sqrt(1. + (jmr / sigma) * (jmr / sigma));
-                    const bool matched = ref.type != RefType::None && std::abs(m - ref.mass) < 3. * sigma * ref.mass;
-                    if (matched) {
-                        const double sf = scale > 0 ? sf_up : std::max(0., 2. - sf_up);
-                        factor = 1. + (sf - 1.) * (1. - ref.mass / m);
-                    } else if (scale > 0) {
-                        factor = 1. + sigma * std::sqrt(sf_up * sf_up - 1.) * gaussian(run, lumi, event, i);
+                    bool matched = false;
+                    if (ref.type != RefType::None) {
+                        const double sigma = resolution(p4[i].pt(), ref.type, pt_edges, sigma_resonant, sigma_genjet);
+                        matched = std::abs(m - ref.mass) < 3. * sigma * ref.mass;
+                        if (matched) {
+                            const double sf_up = std::sqrt(1. + (jmr / sigma) * (jmr / sigma));
+                            const double sf = scale > 0 ? sf_up : std::max(0., 2. - sf_up);
+                            factor = 1. + (sf - 1.) * (1. - ref.mass / m);
+                        }
                     }
+                    // unmatched: sigma sqrt(sf_up^2 - 1) = jmr, independent of sigma
+                    if (!matched && scale > 0)
+                        factor = 1. + jmr * gaussian(run, lumi, event, i);
                 }
                 factor = std::max(0., factor);
                 out[i] = LorentzVectorM(p4[i].pt(), p4[i].eta(), p4[i].phi(), p4[i].mass() * factor);

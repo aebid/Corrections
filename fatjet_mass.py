@@ -1,3 +1,5 @@
+import math
+
 from .CorrectionsCore import *
 
 
@@ -21,7 +23,8 @@ class FatJetMassProducer:
     source names (jms_source, jmr_source, defaults JMS and JMR), and the relative core
     resolution of the regressed mass in pt bins: resolution.pt_edges (lower edges),
     resolution.resonant (top/H/W/Z reference) and resolution.genjet (gen soft-drop
-    reference), resolution.min_ref_mass (GeV, gen soft-drop masses below are not used).
+    reference), resolution.min_ref_mass (GeV: resonances and gen soft-drop masses at or below
+    it are not used as references).
     """
 
     def __init__(self, config=None):
@@ -35,18 +38,40 @@ class FatJetMassProducer:
         self.sigma_resonant = [float(x) for x in res.get("resonant", [0.10])]
         self.sigma_genjet = [float(x) for x in res.get("genjet", [0.10])]
         self.min_ref_mass = float(res.get("min_ref_mass", 10.0))
-        if not (
-            len(self.pt_edges) == len(self.sigma_resonant) == len(self.sigma_genjet)
-        ) or any(s <= 0 for s in self.sigma_resonant + self.sigma_genjet):
-            raise RuntimeError(
-                "fatjet_mass: resolution.pt_edges, resonant and genjet must have the same"
-                f" length and positive widths, got {res}"
-            )
-        if self.jms <= 0 or self.jmr <= 0:
-            raise RuntimeError(
-                f"fatjet_mass: jms and jmr must be positive, got {self.jms}, {self.jmr}"
-            )
+        self._validate(res)
         declareProviderHeader("fatjet_mass.h")
+
+    def _validate(self, res):
+        def fail(what):
+            raise RuntimeError(f"fatjet_mass: {what}")
+
+        finite = math.isfinite
+        if not (finite(self.jms) and 0 < self.jms < 1):
+            fail(f"jms must be finite and in (0, 1), got {self.jms}")
+        if not (finite(self.jmr) and self.jmr > 0):
+            fail(f"jmr must be finite and positive, got {self.jmr}")
+        if self.jms_source == self.jmr_source:
+            fail(f"jms_source and jmr_source must differ, both are {self.jms_source}")
+        n = len(self.pt_edges)
+        if n == 0 or n != len(self.sigma_resonant) or n != len(self.sigma_genjet):
+            fail(
+                "resolution.pt_edges, resonant and genjet must be non-empty and of the"
+                f" same length, got {res}"
+            )
+        if not all(finite(x) for x in self.pt_edges) or any(
+            b <= a for a, b in zip(self.pt_edges, self.pt_edges[1:])
+        ):
+            fail(
+                f"resolution.pt_edges must be finite and strictly increasing, got {res}"
+            )
+        if not all(
+            finite(x) and x > 0 for x in self.sigma_resonant + self.sigma_genjet
+        ):
+            fail(f"resolution widths must be finite and positive, got {res}")
+        if not (finite(self.min_ref_mass) and self.min_ref_mass >= 0):
+            fail(
+                f"resolution.min_ref_mass must be finite and >= 0, got {self.min_ref_mass}"
+            )
 
     def getP4Variations(self, df, source_dict):
         columns = set(df.GetColumnNames())
