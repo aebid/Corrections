@@ -127,6 +127,14 @@ class Corrections:
                     continue
                 self.to_apply[corr_name] = corr_params
 
+        # The MET unclustered-energy variations are built from NanoAOD branches, as new shifted
+        # trees: AnaTuple only. Checked here, as applyScaleUncertainties is called only there.
+        if "metUnclustered" in self.to_apply and stage != "AnaTuple":
+            raise RuntimeError(
+                f"correction metUnclustered: stage {stage} is not allowed, it applies at the"
+                " AnaTuple stage only."
+            )
+
         if len(self.to_apply) > 0:
             print(
                 f"Corrections to apply: {', '.join(self.to_apply.keys())}",
@@ -426,6 +434,10 @@ class Corrections:
                 self.to_apply["muScaRe"].get("fsr_enabled", {}).get(self.stage, False)
             )
             id_selection = self.to_apply["muScaRe"].get("id_selection", "Muon_looseId")
+            # false (default): one combined ScaRe source; true: MuScale and MuRes
+            split_scale_resolution = self.to_apply["muScaRe"].get(
+                "split_scale_resolution", False
+            )
             self.muScaRe_ = MuonEnergyScaleProducer(
                 campaign_names[self.era],
                 self.isData,
@@ -433,6 +445,7 @@ class Corrections:
                 apply_scare=apply_scare,
                 apply_fsr_recovery=apply_FSR,
                 id_selection=id_selection,
+                split_scale_resolution=split_scale_resolution,
             )
         return self.muScaRe_
 
@@ -496,6 +509,12 @@ class Corrections:
                 producer = params["normCacheProducer"]
                 producers = self.global_params["payload_producers"]
                 bins = producers[producer]["bins"]
+                if isinstance(bins.get("groups"), dict):
+                    # compact form (channel groups x nJet range), expanded by FLAF into the
+                    # same {<group>_<n>: cut} cells the BtagShape producer used
+                    from FLAF.Analysis.BtagShapeNorm import expand_bins
+
+                    bins = expand_bins(bins)
                 if producer not in self.aggregated_caches:
                     raise RuntimeError(
                         f"Aggregated cache for producer '{producer}' was not provided to "
@@ -513,6 +532,8 @@ class Corrections:
 
     def applyScaleUncertainties(self, df, ana_reco_objects):
         source_dict = {central: []}
+        # MC only; the stage is checked in __init__.
+        apply_met_unclustered = "metUnclustered" in self.to_apply and not self.isData
         if "tauES" in self.to_apply and not self.isData:
             df, source_dict = self.tau.getES(df, source_dict)
         if "eleES" in self.to_apply:
@@ -539,8 +560,13 @@ class Corrections:
             or "JER" in self.to_apply
             or "eleES" in self.to_apply
             or "muScaRe" in self.to_apply
+            or apply_met_unclustered
         ):
             df, source_dict = self.met.getMET(
+                df, source_dict, self.global_params["met_type"]
+            )
+        if apply_met_unclustered:
+            df, source_dict = self.met.getUnclusteredVariations(
                 df, source_dict, self.global_params["met_type"]
             )
 

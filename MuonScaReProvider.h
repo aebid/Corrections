@@ -9,9 +9,15 @@ namespace correction {
 
     class MuonScaReCorrProvider {
       public:
+        // Uncertainties of the MUO scale-and-resolution correction. MuScale and MuRes are the two
+        // independent ones of the MUO recipe: the statistical uncertainty of the scale correction and
+        // that of the MC smearing factor k. ScaRe combines them into one source, both varied in the
+        // same direction (fully correlated): its shift is the sum of the MuScale and MuRes shifts.
         enum class UncSource : int {
             Central = -1,
             ScaRe = 0,
+            MuScale = 1,
+            MuRes = 2,
         };
         static const std::string& getScaleStr(UncScale scale) {
             static const std::map<UncScale, std::string> names = {
@@ -23,9 +29,7 @@ namespace correction {
         }
 
         static bool sourceApplies(UncSource source) {
-            if (source == UncSource::ScaRe)
-                return true;
-            return false;
+            return source == UncSource::ScaRe || source == UncSource::MuScale || source == UncSource::MuRes;
         }
 
         MuonScaReCorrProvider(const std::string& jsonFile, const std::string& jsonFileVXBS)
@@ -45,25 +49,27 @@ namespace correction {
                              UncSource source,
                              UncScale scale,
                              bool useVXBS = false) const {
-            const UncScale mu_scale = sourceApplies(source) ? scale : UncScale::Central;
-            const std::string& scale_str = getScaleStr(mu_scale);
+            // Nominal, data and MC: the scale correction; MC only: then the smearing.
+            const double pt_scaled = pt_scale(is_data, Muon_pt, Muon_eta, Muon_phi, Muon_charge, useVXBS);
+            const double pt_nominal =
+                is_data ? pt_scaled
+                        : pt_resol(pt_scaled, Muon_eta, Muon_phi, Muon_nTrackerLayers, evtNumber, lumiNumber, useVXBS);
 
-            const int isData = is_data ? 1 : 0;
-            const double muon_pt_scaled =
-                mu_scale == UncScale::Central
-                    ? pt_scale(is_data, Muon_pt, Muon_eta, Muon_phi, Muon_charge, useVXBS)
-                    : pt_scale_var(Muon_pt, Muon_eta, Muon_phi, Muon_charge, scale_str, useVXBS);
-            double muon_pt_resol = muon_pt_scaled;
-
-            if (!isData) {
-                muon_pt_resol =
-                    mu_scale == UncScale::Central
-                        ? pt_resol(
-                              muon_pt_scaled, Muon_eta, Muon_phi, Muon_nTrackerLayers, evtNumber, lumiNumber, useVXBS)
-                        : pt_resol_var(muon_pt_scaled, muon_pt_resol, Muon_eta, scale_str, useVXBS);
+            // Variations (MC only) are taken around the nominal corrected muon, as in the MUO recipe:
+            // the scale uncertainty shifts the fully corrected pT, the resolution uncertainty rescales
+            // the smearing that was applied (k -> k +- k_unc) for the same random number. Varying the
+            // uncorrected pT instead drops the nominal corrections from both Up and Down.
+            double pt_out = pt_nominal;
+            if (!is_data && sourceApplies(source) && scale != UncScale::Central) {
+                const std::string& updn = getScaleStr(scale);
+                const bool vary_scale = source == UncSource::MuScale || source == UncSource::ScaRe;
+                const bool vary_resol = source == UncSource::MuRes || source == UncSource::ScaRe;
+                if (vary_scale)
+                    pt_out += pt_scale_var(pt_nominal, Muon_eta, Muon_phi, Muon_charge, updn, useVXBS) - pt_nominal;
+                if (vary_resol)
+                    pt_out += pt_resol_var(pt_scaled, pt_nominal, Muon_eta, updn, useVXBS) - pt_nominal;
             }
-            const LorentzVectorM muon_p4_ScaRe = LorentzVectorM(muon_pt_resol, Muon_eta, Muon_phi, Muon_mass);
-            return muon_p4_ScaRe;
+            return LorentzVectorM(pt_out, Muon_eta, Muon_phi, Muon_mass);
         }
         RVecLV getES(const RVecI& id_selection,
                      const RVecF& Muon_pt,
@@ -181,7 +187,9 @@ namespace correction {
             const auto& cs = getCSet(useVXBS);
             double k = (double)get_k(eta, "nom", useVXBS);
 
-            if (k == 0)
+            // No smearing applied (k = 0, pt outside the corrected range, or pt = 0, e.g. a failed
+            // beam-spot-constrained fit): nothing to vary, and no 0/0 below.
+            if (k == 0 || pt_woresol <= 0 || pt_wresol == pt_woresol)
                 return pt_wresol;
 
             double k_unc = cs.at("k_mc")->evaluate({abs(eta), "stat"});
@@ -231,9 +239,10 @@ namespace correction {
             double stat_m = cs.at("m_mc")->evaluate({eta, phi, "stat"});
             double stat_rho = cs.at("m_mc")->evaluate({eta, phi, "rho_stat"});
 
+            // pt^2 * sqrt(stat_m^2 / pt^2 + stat_a^2 + 2 q rho stat_m stat_a / pt), written without 1/pt
+            // so that pt = 0 gives 0 instead of NaN.
             double unc =
-                pt * pt *
-                sqrt(stat_m * stat_m / (pt * pt) + stat_a * stat_a + 2 * charge * stat_rho * stat_m / pt * stat_a);
+                pt * sqrt(stat_m * stat_m + pt * pt * stat_a * stat_a + 2 * charge * stat_rho * stat_m * stat_a * pt);
 
             double pt_var = pt;
 
