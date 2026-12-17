@@ -141,6 +141,15 @@ class Corrections:
                 file=sys.stderr,
             )
 
+        # The AK8 jet mass variations (fatjet_mass) are built from NanoAOD gen branches, as new
+        # shifted trees: AnaTuple only. Checked here, as applyScaleUncertainties is called only
+        # there.
+        if "fatjet_mass" in self.to_apply and stage != "AnaTuple":
+            raise RuntimeError(
+                f"correction fatjet_mass: stage {stage} is not allowed, it applies at the"
+                " AnaTuple stage only."
+            )
+
         # What each shape weight does at this stage. It is computed at AnaTuple, where the
         # anaCache denominators are summed, and read back at the later stages, where the base
         # weights are built from the persisted branches. A shape weight the dataset disables
@@ -223,6 +232,7 @@ class Corrections:
         self.puJetID_ = None
         self.jet_ = None
         self.fatjet_ = None
+        self.fatjet_mass_ = None
         self.Vpt_ = None
         self.JetVetoMap_ = None
         self.btag_shape_norm_ = None
@@ -390,6 +400,14 @@ class Corrections:
         return self.fatjet_
 
     @property
+    def fatjet_mass(self):
+        if self.fatjet_mass_ is None:
+            from .fatjet_mass import FatJetMassProducer
+
+            self.fatjet_mass_ = FatJetMassProducer(self.to_apply.get("fatjet_mass", {}))
+        return self.fatjet_mass_
+
+    @property
     def btag(self):
         if self.btag_ is None:
             from .btag import bTagCorrProducer
@@ -550,6 +568,9 @@ class Corrections:
             df, source_dict = self.jet.getP4Variations(
                 df, source_dict, apply_jer, apply_jes, apply_jet_horns_fix_
             )
+        # AK8 mass scale and resolution (MC only): after JEC/JER, which they start from.
+        if "fatjet_mass" in self.to_apply and not self.isData:
+            df, source_dict = self.fatjet_mass.getP4Variations(df, source_dict)
         if "muScaRe" in self.to_apply:
             if self.stage == "AnaTuple":
                 df, source_dict = self.muScaRe.getP4Variations(df, source_dict)
@@ -571,31 +592,7 @@ class Corrections:
                 df, source_dict, self.global_params["met_type"]
             )
 
-        syst_dict = {}
-        for source, source_objs in source_dict.items():
-            for scale in getScales(source):
-                syst_name = getSystName(source, scale)
-                syst_dict[syst_name] = (source, scale)
-                for obj in ana_reco_objects:
-                    if obj not in source_objs:
-                        suffix = (
-                            "Central"
-                            if f"{obj}_p4_Central" in df.GetColumnNames()
-                            else "nano"
-                        )
-                        if (
-                            obj == "boostedTau"
-                            and "{obj}_p4_{suffix}" not in df.GetColumnNames()
-                        ):
-                            continue
-                        if f"{obj}_p4_{syst_name}" not in df.GetColumnNames():
-                            # print(
-                            #     f"Defining nominal {obj}_p4_{syst_name} as {obj}_p4_{suffix}"
-                            # )
-                            df = df.Define(
-                                f"{obj}_p4_{syst_name}", f"{obj}_p4_{suffix}"
-                            )
-        return df, syst_dict
+        return defineUnshiftedVariations(df, source_dict, ana_reco_objects)
 
     def prepareStitchingVariables(self, df):
         # Define any columns the stitching processors select on (e.g. a gen-level
